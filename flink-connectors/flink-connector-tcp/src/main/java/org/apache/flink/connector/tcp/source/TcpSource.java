@@ -96,17 +96,14 @@ public final class TcpSource
     @Override
     public SplitEnumerator<DummySplit, DummyCheckpoint> createEnumerator(
             SplitEnumeratorContext<DummySplit> enumContext) throws Exception {
-        // The socket itself implicitly represents the only split and the enumerator is not
-        // utilized.
-        return null;
+        return new NoOpEnumerator();
     }
 
     @Override
     public SplitEnumerator<DummySplit, DummyCheckpoint> restoreEnumerator(
             SplitEnumeratorContext<DummySplit> enumContext, DummyCheckpoint checkpoint)
             throws Exception {
-        // This source is not fault-tolerant.
-        return null;
+        return new NoOpEnumerator();
     }
 
     @Override
@@ -116,8 +113,7 @@ public final class TcpSource
 
     @Override
     public SimpleVersionedSerializer<DummyCheckpoint> getEnumeratorCheckpointSerializer() {
-        // This source is not fault-tolerant.
-        return null;
+        return new NoOpDummyCheckpointSerializer();
     }
 
     @Override
@@ -252,6 +248,50 @@ public final class TcpSource
             } catch (Throwable t) {
                 // ignore
             }
+        }
+    }
+
+    /**
+     * Assigns nothing because the socket is the only split. A job's checkpoints never complete
+     * without an enumerator to snapshot.
+     */
+    private static class NoOpEnumerator implements SplitEnumerator<DummySplit, DummyCheckpoint> {
+        @Override
+        public void start() {}
+
+        @Override
+        public void handleSplitRequest(int subtaskId, @Nullable String requesterHostname) {}
+
+        @Override
+        public void addSplitsBack(List<DummySplit> splits, int subtaskId) {}
+
+        @Override
+        public void addReader(int subtaskId) {}
+
+        @Override
+        public DummyCheckpoint snapshotState(long checkpointId) {
+            return new DummyCheckpoint();
+        }
+
+        @Override
+        public void close() {}
+    }
+
+    private static class NoOpDummyCheckpointSerializer
+            implements SimpleVersionedSerializer<DummyCheckpoint> {
+        @Override
+        public int getVersion() {
+            return 0;
+        }
+
+        @Override
+        public byte[] serialize(DummyCheckpoint checkpoint) {
+            return new byte[0];
+        }
+
+        @Override
+        public DummyCheckpoint deserialize(int version, byte[] serialized) {
+            return new DummyCheckpoint();
         }
     }
 
