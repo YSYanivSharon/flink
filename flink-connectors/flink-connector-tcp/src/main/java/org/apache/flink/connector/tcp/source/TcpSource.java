@@ -47,6 +47,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Collections;
 import java.util.List;
@@ -158,6 +159,8 @@ public final class TcpSource
 
         private Socket socket;
         private ByteArrayOutputStream buffer;
+        private static final int IDLE = 256;
+
         private InputStream stream;
         int b;
 
@@ -167,6 +170,8 @@ public final class TcpSource
                 try {
                     socket = new Socket();
                     socket.connect(new InetSocketAddress(hostname, port), 0);
+                    // A read that blocked on an idle socket would keep the task from checkpointing.
+                    socket.setSoTimeout(10);
                     buffer = new ByteArrayOutputStream();
                     stream = new BufferedInputStream(socket.getInputStream(), 1 << 16);
                     if (sourceName != null) {
@@ -188,7 +193,10 @@ public final class TcpSource
 
         @Override
         public InputStatus pollNext(ReaderOutput<RowData> output) throws Exception {
-            while ((b = stream.read()) >= 0) {
+            while ((b = read()) >= 0) {
+                if (b == IDLE) {
+                    return InputStatus.MORE_AVAILABLE;
+                }
                 // buffer until delimiter
                 if (b != byteDelimiter) {
                     buffer.write(b);
@@ -205,6 +213,14 @@ public final class TcpSource
                 }
             }
             return InputStatus.END_OF_INPUT;
+        }
+
+        private int read() throws IOException {
+            try {
+                return stream.read();
+            } catch (SocketTimeoutException e) {
+                return IDLE;
+            }
         }
 
         @Override
