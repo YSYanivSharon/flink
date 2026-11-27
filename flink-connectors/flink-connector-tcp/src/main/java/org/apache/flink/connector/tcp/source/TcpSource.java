@@ -35,7 +35,6 @@ import org.apache.flink.core.io.InputStatus;
 import org.apache.flink.core.io.SimpleVersionedSerializer;
 import org.apache.flink.metrics.MetricGroup;
 import org.apache.flink.table.data.RowData;
-import org.apache.flink.util.Preconditions;
 import org.apache.flink.util.UserCodeClassLoader;
 
 import javax.annotation.Nullable;
@@ -59,8 +58,8 @@ import java.util.concurrent.CompletableFuture;
  * <p>It splits records by the given byte delimiter (`\n` by default) and delegates the decoding to
  * a pluggable {@link DeserializationSchema}.
  *
- * <p>Copied from the table examples' {@code SocketSource}. It is not fault-tolerant and can only
- * work with a parallelism of 1.
+ * <p>Copied from the table examples' {@code SocketSource}. It is not fault-tolerant. Every parallel
+ * reader opens its own connection, so the server has to give each connection its own records.
  */
 public final class TcpSource
         implements Source<RowData, DummySplit, DummyCheckpoint>, ResultTypeQueryable<RowData> {
@@ -120,9 +119,6 @@ public final class TcpSource
     @Override
     public SourceReader<RowData, DummySplit> createReader(SourceReaderContext readerContext)
             throws Exception {
-        Preconditions.checkState(
-                readerContext.currentParallelism() == 1,
-                "TcpSource can only work with a parallelism of 1.");
         deserializer.open(
                 new DeserializationSchema.InitializationContext() {
                     @Override

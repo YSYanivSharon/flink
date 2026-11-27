@@ -76,11 +76,37 @@ class TcpSourceTest {
         }
     }
 
+    @Test
+    void parallelReadersEachOpenAConnection() throws Exception {
+        final Lines first = new Lines();
+        final Lines second = new Lines();
+        try (ServerSocket server = new ServerSocket(0)) {
+            final SourceReader<RowData, DummySplit> a = reader(server, first, 2);
+            final SourceReader<RowData, DummySplit> b = reader(server, second, 2);
+            try (Socket toA = server.accept();
+                    Socket toB = server.accept()) {
+                toA.getOutputStream().write("a\n".getBytes(StandardCharsets.UTF_8));
+                toB.getOutputStream().write("b\n".getBytes(StandardCharsets.UTF_8));
+                while (first.seen.isEmpty() || second.seen.isEmpty()) {
+                    poll(a).get(5, TimeUnit.SECONDS);
+                    poll(b).get(5, TimeUnit.SECONDS);
+                }
+                assertThat(first.seen).containsExactly("a");
+                assertThat(second.seen).containsExactly("b");
+            }
+        }
+    }
+
     private static SourceReader<RowData, DummySplit> reader(ServerSocket server, Lines lines)
             throws Exception {
+        return reader(server, lines, 1);
+    }
+
+    private static SourceReader<RowData, DummySplit> reader(
+            ServerSocket server, Lines lines, int parallelism) throws Exception {
         final SourceReader<RowData, DummySplit> reader =
                 new TcpSource("localhost", server.getLocalPort(), (byte) '\n', null, lines)
-                        .createReader(proxy(SourceReaderContext.class, 1));
+                        .createReader(proxy(SourceReaderContext.class, parallelism));
         reader.start();
         return reader;
     }

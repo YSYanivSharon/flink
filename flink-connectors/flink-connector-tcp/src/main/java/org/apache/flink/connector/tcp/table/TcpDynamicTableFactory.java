@@ -75,7 +75,12 @@ public final class TcpDynamicTableFactory
 
     @Override
     public Set<ConfigOption<?>> optionalOptions() {
-        return Set.of(FactoryUtil.FORMAT, BYTE_DELIMITER, SOURCE_NAME, FLUSH_INTERVAL_MS);
+        return Set.of(
+                FactoryUtil.FORMAT,
+                BYTE_DELIMITER,
+                SOURCE_NAME,
+                FLUSH_INTERVAL_MS,
+                FactoryUtil.SOURCE_PARALLELISM);
     }
 
     @Override
@@ -92,6 +97,7 @@ public final class TcpDynamicTableFactory
                 options.get(PORT),
                 (byte) (int) options.get(BYTE_DELIMITER),
                 options.get(SOURCE_NAME),
+                options.getOptional(FactoryUtil.SOURCE_PARALLELISM).orElse(1),
                 decodingFormat,
                 context.getCatalogTable().getResolvedSchema().toPhysicalRowDataType());
     }

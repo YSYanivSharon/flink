@@ -34,13 +34,14 @@ import org.apache.flink.table.types.DataType;
 
 import javax.annotation.Nullable;
 
-/** Reads delimited records from a TCP server it connects to, with a parallelism of 1. */
+/** Reads delimited records from a TCP server it connects to, over one connection per subtask. */
 public final class TcpDynamicTableSource implements ScanTableSource {
 
     private final String hostname;
     private final int port;
     private final byte byteDelimiter;
     @Nullable private final String sourceName;
+    private final int parallelism;
     private final DecodingFormat<DeserializationSchema<RowData>> decodingFormat;
     private final DataType producedDataType;
 
@@ -49,12 +50,14 @@ public final class TcpDynamicTableSource implements ScanTableSource {
             int port,
             byte byteDelimiter,
             @Nullable String sourceName,
+            int parallelism,
             DecodingFormat<DeserializationSchema<RowData>> decodingFormat,
             DataType producedDataType) {
         this.hostname = hostname;
         this.port = port;
         this.byteDelimiter = byteDelimiter;
         this.sourceName = sourceName;
+        this.parallelism = parallelism;
         this.decodingFormat = decodingFormat;
         this.producedDataType = producedDataType;
     }
@@ -78,7 +81,7 @@ public final class TcpDynamicTableSource implements ScanTableSource {
                                         hostname, port, byteDelimiter, sourceName, deserializer),
                                 WatermarkStrategy.noWatermarks(),
                                 "TcpSource")
-                        .setParallelism(1);
+                        .setParallelism(parallelism);
             }
 
             @Override
@@ -91,7 +94,13 @@ public final class TcpDynamicTableSource implements ScanTableSource {
     @Override
     public DynamicTableSource copy() {
         return new TcpDynamicTableSource(
-                hostname, port, byteDelimiter, sourceName, decodingFormat, producedDataType);
+                hostname,
+                port,
+                byteDelimiter,
+                sourceName,
+                parallelism,
+                decodingFormat,
+                producedDataType);
     }
 
     @Override
