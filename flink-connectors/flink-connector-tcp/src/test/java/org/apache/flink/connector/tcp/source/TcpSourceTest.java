@@ -97,6 +97,64 @@ class TcpSourceTest {
         }
     }
 
+    @Test
+    void emitsEveryLineOfARead() throws Exception {
+        final Lines lines = new Lines();
+        try (ServerSocket server = new ServerSocket(0)) {
+            final SourceReader<RowData, DummySplit> reader = reader(server, lines);
+            try (Socket peer = server.accept()) {
+                final OutputStream out = peer.getOutputStream();
+                out.write("a\n\nbc\nd".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                while (lines.seen.size() < 3) {
+                    poll(reader).get(5, TimeUnit.SECONDS);
+                }
+                assertThat(lines.seen).containsExactly("a", "", "bc");
+            }
+        }
+    }
+
+    @Test
+    void readsALineLongerThanTheBuffer() throws Exception {
+        final Lines lines = new Lines();
+        final String line = "x".repeat(200_000);
+        try (ServerSocket server = new ServerSocket(0)) {
+            final SourceReader<RowData, DummySplit> reader = reader(server, lines);
+            try (Socket peer = server.accept()) {
+                final OutputStream out = peer.getOutputStream();
+                final CompletableFuture<Void> written =
+                        CompletableFuture.runAsync(
+                                () -> {
+                                    try {
+                                        out.write(
+                                                (line + "\ny\n").getBytes(StandardCharsets.UTF_8));
+                                        out.flush();
+                                    } catch (Exception e) {
+                                        throw new RuntimeException(e);
+                                    }
+                                });
+                while (lines.seen.size() < 2) {
+                    poll(reader).get(5, TimeUnit.SECONDS);
+                }
+                written.get(5, TimeUnit.SECONDS);
+                assertThat(lines.seen).containsExactly(line, "y");
+            }
+        }
+    }
+
+    @Test
+    void endsWhenThePeerCloses() throws Exception {
+        try (ServerSocket server = new ServerSocket(0)) {
+            final SourceReader<RowData, DummySplit> reader = reader(server, new Lines());
+            server.accept().close();
+            InputStatus status;
+            do {
+                status = poll(reader).get(5, TimeUnit.SECONDS);
+            } while (status == InputStatus.MORE_AVAILABLE);
+            assertThat(status).isEqualTo(InputStatus.END_OF_INPUT);
+        }
+    }
+
     private static SourceReader<RowData, DummySplit> reader(ServerSocket server, Lines lines)
             throws Exception {
         return reader(server, lines, 1);

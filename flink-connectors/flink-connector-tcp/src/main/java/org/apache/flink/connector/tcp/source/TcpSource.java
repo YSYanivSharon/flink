@@ -39,8 +39,6 @@ import org.apache.flink.util.UserCodeClassLoader;
 
 import javax.annotation.Nullable;
 
-import java.io.BufferedInputStream;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -48,6 +46,7 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
@@ -154,11 +153,11 @@ public final class TcpSource
     private class SocketReader implements SourceReader<RowData, DummySplit> {
 
         private Socket socket;
-        private ByteArrayOutputStream buffer;
-        private static final int IDLE = 256;
-
         private InputStream stream;
-        int b;
+        private byte[] buffer = new byte[1 << 16];
+        // [start, end) is the beginning of a line whose end is unread.
+        private int start;
+        private int end;
 
         @Override
         public void start() {
@@ -168,8 +167,7 @@ public final class TcpSource
                     socket.connect(new InetSocketAddress(hostname, port), 0);
                     // A read that blocked on an idle socket would keep the task from checkpointing.
                     socket.setSoTimeout(10);
-                    buffer = new ByteArrayOutputStream();
-                    stream = new BufferedInputStream(socket.getInputStream(), 1 << 16);
+                    stream = socket.getInputStream();
                     if (sourceName != null) {
                         OutputStream out = socket.getOutputStream();
                         out.write((sourceName + "\n").getBytes(StandardCharsets.UTF_8));
@@ -189,33 +187,40 @@ public final class TcpSource
 
         @Override
         public InputStatus pollNext(ReaderOutput<RowData> output) throws Exception {
-            while ((b = read()) >= 0) {
-                if (b == IDLE) {
-                    return InputStatus.MORE_AVAILABLE;
-                }
-                // buffer until delimiter
-                if (b != byteDelimiter) {
-                    buffer.write(b);
-                }
-                // decode and emit record
-                else {
-                    try {
-                        output.collect(deserializer.deserialize(buffer.toByteArray()));
-                    } catch (Exception e) {
-                        System.err.printf("Malformed data row: %s%n", buffer.toString());
-                    }
-                    buffer.reset();
-                    return InputStatus.MORE_AVAILABLE;
+            if (end == buffer.length) {
+                buffer = Arrays.copyOf(buffer, 2 * buffer.length);
+            }
+            final int read;
+            try {
+                read = stream.read(buffer, end, buffer.length - end);
+            } catch (SocketTimeoutException e) {
+                return InputStatus.MORE_AVAILABLE;
+            }
+            if (read < 0) {
+                return InputStatus.END_OF_INPUT;
+            }
+            final int unscanned = end;
+            end += read;
+            for (int i = unscanned; i < end; i++) {
+                if (buffer[i] == byteDelimiter) {
+                    emit(output, Arrays.copyOfRange(buffer, start, i));
+                    start = i + 1;
                 }
             }
-            return InputStatus.END_OF_INPUT;
+            if (start > 0) {
+                System.arraycopy(buffer, start, buffer, 0, end - start);
+                end -= start;
+                start = 0;
+            }
+            return InputStatus.MORE_AVAILABLE;
         }
 
-        private int read() throws IOException {
+        private void emit(ReaderOutput<RowData> output, byte[] line) {
             try {
-                return stream.read();
-            } catch (SocketTimeoutException e) {
-                return IDLE;
+                output.collect(deserializer.deserialize(line));
+            } catch (Exception e) {
+                System.err.printf(
+                        "Malformed data row: %s%n", new String(line, StandardCharsets.UTF_8));
             }
         }
 
@@ -243,12 +248,6 @@ public final class TcpSource
 
         @Override
         public void close() throws Exception {
-            try {
-                buffer.close();
-            } catch (Throwable t) {
-                // ignore
-            }
-
             try {
                 stream.close();
             } catch (Throwable t) {
