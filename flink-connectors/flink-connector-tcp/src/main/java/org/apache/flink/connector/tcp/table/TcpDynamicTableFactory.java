@@ -50,6 +50,12 @@ public final class TcpDynamicTableFactory
                     .defaultValue(10)
                     .withDescription("Source record delimiter; the default is '\\n'.");
 
+    public static final ConfigOption<Integer> MAX_RECORD_BYTES =
+            ConfigOptions.key("max-record-bytes")
+                    .intType()
+                    .defaultValue(16 << 20)
+                    .withDescription("Source records longer than this are dropped.");
+
     public static final ConfigOption<String> SOURCE_NAME =
             ConfigOptions.key("source-name")
                     .stringType()
@@ -78,6 +84,7 @@ public final class TcpDynamicTableFactory
         return Set.of(
                 FactoryUtil.FORMAT,
                 BYTE_DELIMITER,
+                MAX_RECORD_BYTES,
                 SOURCE_NAME,
                 FLUSH_INTERVAL_MS,
                 FactoryUtil.SOURCE_PARALLELISM);
@@ -96,6 +103,7 @@ public final class TcpDynamicTableFactory
                 options.get(HOSTNAME),
                 options.get(PORT),
                 (byte) (int) options.get(BYTE_DELIMITER),
+                options.get(MAX_RECORD_BYTES),
                 options.get(SOURCE_NAME),
                 options.getOptional(FactoryUtil.SOURCE_PARALLELISM).orElse(1),
                 decodingFormat,

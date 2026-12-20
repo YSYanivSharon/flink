@@ -40,6 +40,7 @@ public final class TcpDynamicTableSource implements ScanTableSource {
     private final String hostname;
     private final int port;
     private final byte byteDelimiter;
+    private final int maxRecordBytes;
     @Nullable private final String sourceName;
     private final int parallelism;
     private final DecodingFormat<DeserializationSchema<RowData>> decodingFormat;
@@ -49,6 +50,7 @@ public final class TcpDynamicTableSource implements ScanTableSource {
             String hostname,
             int port,
             byte byteDelimiter,
+            int maxRecordBytes,
             @Nullable String sourceName,
             int parallelism,
             DecodingFormat<DeserializationSchema<RowData>> decodingFormat,
@@ -56,6 +58,7 @@ public final class TcpDynamicTableSource implements ScanTableSource {
         this.hostname = hostname;
         this.port = port;
         this.byteDelimiter = byteDelimiter;
+        this.maxRecordBytes = maxRecordBytes;
         this.sourceName = sourceName;
         this.parallelism = parallelism;
         this.decodingFormat = decodingFormat;
@@ -78,7 +81,12 @@ public final class TcpDynamicTableSource implements ScanTableSource {
                                 runtimeProviderContext, producedDataType);
                 return execEnv.fromSource(
                                 new TcpSource(
-                                        hostname, port, byteDelimiter, sourceName, deserializer),
+                                        hostname,
+                                        port,
+                                        byteDelimiter,
+                                        maxRecordBytes,
+                                        sourceName,
+                                        deserializer),
                                 WatermarkStrategy.noWatermarks(),
                                 "TcpSource")
                         .setParallelism(parallelism);
@@ -97,6 +105,7 @@ public final class TcpDynamicTableSource implements ScanTableSource {
                 hostname,
                 port,
                 byteDelimiter,
+                maxRecordBytes,
                 sourceName,
                 parallelism,
                 decodingFormat,

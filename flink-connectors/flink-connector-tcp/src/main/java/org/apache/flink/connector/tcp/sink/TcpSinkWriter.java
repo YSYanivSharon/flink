@@ -34,7 +34,10 @@ import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
-/** Timestamps are written as epoch milliseconds so the reader can compute latencies. */
+/**
+ * Timestamps are written as epoch milliseconds so the reader can compute latencies. Fields are
+ * quoted only when they must be, so other rows match NebulaStream's unquoted CSV.
+ */
 final class TcpSinkWriter implements SinkWriter<RowData> {
 
     private static final int CONNECT_ATTEMPTS = 60;
@@ -110,8 +113,38 @@ final class TcpSinkWriter implements SinkWriter<RowData> {
                 line.append(((TimestampData) value).getMillisecond());
                 break;
             default:
-                line.append(value);
+                appendQuotedIfNeeded(value.toString());
         }
+    }
+
+    private void appendQuotedIfNeeded(String text) {
+        if (!needsQuotes(text)) {
+            line.append(text);
+            return;
+        }
+        line.append('"');
+        for (int i = 0; i < text.length(); i++) {
+            final char c = text.charAt(i);
+            if (c == '"') {
+                line.append('"');
+            }
+            line.append(c);
+        }
+        line.append('"');
+    }
+
+    private static boolean needsQuotes(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            switch (text.charAt(i)) {
+                case ',':
+                case '"':
+                case '\n':
+                case '\r':
+                    return true;
+                default:
+            }
+        }
+        return false;
     }
 
     private void scheduleFlush() {

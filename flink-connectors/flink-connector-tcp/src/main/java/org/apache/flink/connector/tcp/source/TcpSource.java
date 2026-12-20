@@ -33,9 +33,13 @@ import org.apache.flink.connector.tcp.source.TcpSource.DummyCheckpoint;
 import org.apache.flink.connector.tcp.source.TcpSource.DummySplit;
 import org.apache.flink.core.io.InputStatus;
 import org.apache.flink.core.io.SimpleVersionedSerializer;
+import org.apache.flink.metrics.Counter;
 import org.apache.flink.metrics.MetricGroup;
 import org.apache.flink.table.data.RowData;
 import org.apache.flink.util.UserCodeClassLoader;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import javax.annotation.Nullable;
 
@@ -63,9 +67,12 @@ import java.util.concurrent.CompletableFuture;
 public final class TcpSource
         implements Source<RowData, DummySplit, DummyCheckpoint>, ResultTypeQueryable<RowData> {
 
+    private static final Logger LOG = LoggerFactory.getLogger(TcpSource.class);
+
     private final String hostname;
     private final int port;
     private final byte byteDelimiter;
+    private final int maxRecordBytes;
     @Nullable private final String sourceName;
     private final DeserializationSchema<RowData> deserializer;
 
@@ -73,11 +80,16 @@ public final class TcpSource
             String hostname,
             int port,
             byte byteDelimiter,
+            int maxRecordBytes,
             @Nullable String sourceName,
             DeserializationSchema<RowData> deserializer) {
+        if (maxRecordBytes < 1 || maxRecordBytes > Integer.MAX_VALUE - 16) {
+            throw new IllegalArgumentException("Invalid max record bytes: " + maxRecordBytes);
+        }
         this.hostname = hostname;
         this.port = port;
         this.byteDelimiter = byteDelimiter;
+        this.maxRecordBytes = maxRecordBytes;
         this.sourceName = sourceName;
         this.deserializer = deserializer;
     }
@@ -130,7 +142,7 @@ public final class TcpSource
                         return readerContext.getUserCodeClassLoader();
                     }
                 });
-        return new SocketReader();
+        return new SocketReader(readerContext.metricGroup());
     }
 
     /**
@@ -152,12 +164,23 @@ public final class TcpSource
 
     private class SocketReader implements SourceReader<RowData, DummySplit> {
 
+        private final Counter malformed;
+        private final Counter oversized;
         private Socket socket;
         private InputStream stream;
-        private byte[] buffer = new byte[1 << 16];
+        // Room for a record of the maximum size and its delimiter.
+        private final int capacity = maxRecordBytes + 1;
+        private byte[] buffer = new byte[Math.min(1 << 16, capacity)];
         // [start, end) is the beginning of a line whose end is unread.
         private int start;
         private int end;
+        // Set while skipping the rest of a record that outgrew the buffer.
+        private boolean discarding;
+
+        SocketReader(MetricGroup metrics) {
+            malformed = metrics.counter("numRecordsMalformed");
+            oversized = metrics.counter("numRecordsOversized");
+        }
 
         @Override
         public void start() {
@@ -188,7 +211,21 @@ public final class TcpSource
         @Override
         public InputStatus pollNext(ReaderOutput<RowData> output) throws Exception {
             if (end == buffer.length) {
-                buffer = Arrays.copyOf(buffer, 2 * buffer.length);
+                if (buffer.length == capacity) {
+                    end = 0;
+                    if (!discarding) {
+                        discarding = true;
+                        oversized.inc();
+                        if (isPowerOfTwo(oversized)) {
+                            LOG.warn(
+                                    "Dropped {} records longer than {} bytes",
+                                    oversized.getCount(),
+                                    maxRecordBytes);
+                        }
+                    }
+                } else {
+                    buffer = Arrays.copyOf(buffer, (int) Math.min(2L * buffer.length, capacity));
+                }
             }
             final int read;
             try {
@@ -203,7 +240,11 @@ public final class TcpSource
             end += read;
             for (int i = unscanned; i < end; i++) {
                 if (buffer[i] == byteDelimiter) {
-                    emit(output, Arrays.copyOfRange(buffer, start, i));
+                    if (discarding) {
+                        discarding = false;
+                    } else {
+                        emit(output, Arrays.copyOfRange(buffer, start, i));
+                    }
                     start = i + 1;
                 }
             }
@@ -219,8 +260,14 @@ public final class TcpSource
             try {
                 output.collect(deserializer.deserialize(line));
             } catch (Exception e) {
-                System.err.printf(
-                        "Malformed data row: %s%n", new String(line, StandardCharsets.UTF_8));
+                malformed.inc();
+                if (isPowerOfTwo(malformed)) {
+                    LOG.warn(
+                            "Dropped {} malformed records, the last of {} bytes: {}",
+                            malformed.getCount(),
+                            line.length,
+                            e.getClass().getName());
+                }
             }
         }
 
@@ -260,6 +307,10 @@ public final class TcpSource
                 // ignore
             }
         }
+    }
+
+    private static boolean isPowerOfTwo(Counter counter) {
+        return Long.bitCount(counter.getCount()) == 1;
     }
 
     /**

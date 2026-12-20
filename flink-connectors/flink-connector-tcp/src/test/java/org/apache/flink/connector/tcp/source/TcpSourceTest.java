@@ -25,6 +25,8 @@ import org.apache.flink.api.connector.source.SourceReader;
 import org.apache.flink.api.connector.source.SourceReaderContext;
 import org.apache.flink.connector.tcp.source.TcpSource.DummySplit;
 import org.apache.flink.core.io.InputStatus;
+import org.apache.flink.metrics.groups.SourceReaderMetricGroup;
+import org.apache.flink.metrics.groups.UnregisteredMetricsGroup;
 import org.apache.flink.table.data.RowData;
 
 import org.junit.jupiter.api.Test;
@@ -143,6 +145,23 @@ class TcpSourceTest {
     }
 
     @Test
+    void dropsARecordLongerThanTheCap() throws Exception {
+        final Lines lines = new Lines();
+        try (ServerSocket server = new ServerSocket(0)) {
+            final SourceReader<RowData, DummySplit> reader = reader(server, lines, 1, 4);
+            try (Socket peer = server.accept()) {
+                final OutputStream out = peer.getOutputStream();
+                out.write("abcd\nabcde\nxyz\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                while (lines.seen.size() < 2) {
+                    poll(reader).get(5, TimeUnit.SECONDS);
+                }
+                assertThat(lines.seen).containsExactly("abcd", "xyz");
+            }
+        }
+    }
+
+    @Test
     void endsWhenThePeerCloses() throws Exception {
         try (ServerSocket server = new ServerSocket(0)) {
             final SourceReader<RowData, DummySplit> reader = reader(server, new Lines());
@@ -162,8 +181,20 @@ class TcpSourceTest {
 
     private static SourceReader<RowData, DummySplit> reader(
             ServerSocket server, Lines lines, int parallelism) throws Exception {
+        return reader(server, lines, parallelism, 1 << 20);
+    }
+
+    private static SourceReader<RowData, DummySplit> reader(
+            ServerSocket server, Lines lines, int parallelism, int maxRecordBytes)
+            throws Exception {
         final SourceReader<RowData, DummySplit> reader =
-                new TcpSource("localhost", server.getLocalPort(), (byte) '\n', null, lines)
+                new TcpSource(
+                                "localhost",
+                                server.getLocalPort(),
+                                (byte) '\n',
+                                maxRecordBytes,
+                                null,
+                                lines)
                         .createReader(proxy(SourceReaderContext.class, parallelism));
         reader.start();
         return reader;
@@ -185,8 +216,12 @@ class TcpSourceTest {
                 Proxy.newProxyInstance(
                         type.getClassLoader(),
                         new Class<?>[] {type},
-                        (proxy, method, args) ->
-                                method.getReturnType() == int.class ? intResult : null));
+                        (proxy, method, args) -> {
+                            if (method.getReturnType() == SourceReaderMetricGroup.class) {
+                                return UnregisteredMetricsGroup.createSourceReaderMetricGroup();
+                            }
+                            return method.getReturnType() == int.class ? intResult : null;
+                        }));
     }
 
     private static final class Lines implements DeserializationSchema<RowData> {
